@@ -56,15 +56,28 @@
 //
 // Custom resource extraction and block fallback:
 //
-//	// Custom resource extractor
+//	import (
+//	    "context"
+//
+//	    "github.com/alibaba/sentinel-golang/core/base"
+//	    sentinelTrpc "github.com/alibaba/sentinel-golang/pkg/adapters/trpc"
+//	    "trpc.group/trpc-go/trpc-go/codec"
+//	    "trpc.group/trpc-go/trpc-go/errs"
+//	)
+//
 //	serverFilter := sentinelTrpc.SentinelServerFilter(
 //	    sentinelTrpc.WithResourceExtract(func(ctx context.Context, req interface{}) string {
 //	        msg := codec.Message(ctx)
 //	        return msg.ServerRPCName()
 //	    }),
-//	    sentinelTrpc.WithBlockFallback(func(ctx context.Context, req interface{}, blockErr *base.BlockError) (interface{}, error) {
-//	        // Custom block handling logic
+//	    sentinelTrpc.WithServerBlockFallback(func(ctx context.Context, req interface{}, blockErr *base.BlockError) (interface{}, error) {
 //	        return nil, errs.New(errs.RetServerSystemErr, "request blocked by sentinel")
+//	    }),
+//	)
+//
+//	clientFilter := sentinelTrpc.SentinelClientFilter(
+//	    sentinelTrpc.WithClientBlockFallback(func(ctx context.Context, req, rsp interface{}, blockErr *base.BlockError) error {
+//	        return errs.New(errs.RetClientThrottled, "request blocked by sentinel")
 //	    }),
 //	)
 package trpc

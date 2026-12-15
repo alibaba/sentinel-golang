@@ -1,3 +1,17 @@
+// Copyright 1999-2020 Alibaba Group Holding Ltd.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
 package trpc
 
 import (
@@ -17,12 +31,15 @@ import (
 )
 
 func TestMain(m *testing.M) {
-	_ = sentinel.InitDefault()
-	m.Run()
-	os.Exit(0)
+	if err := sentinel.InitDefault(); err != nil {
+		panic(err)
+	}
+	os.Exit(m.Run())
 }
 
 func TestSentinelServerFilter(t *testing.T) {
+	t.Cleanup(func() { _ = flow.ClearRules() })
+
 	const errMsgFake = "fake error"
 	serverFilter := SentinelServerFilter()
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
@@ -34,7 +51,7 @@ func TestSentinelServerFilter(t *testing.T) {
 		msg.WithCalleeServiceName("trpc.test.helloworld.Greeter")
 		msg.WithServerRPCName("/trpc.test.helloworld.Greeter/SayHello")
 
-		var _, err = flow.LoadRules([]*flow.Rule{
+		_, err := flow.LoadRules([]*flow.Rule{
 			{
 				Resource:               "trpc.test.helloworld.Greeter:/trpc.test.helloworld.Greeter/SayHello",
 				Threshold:              1.0,
@@ -64,7 +81,7 @@ func TestSentinelServerFilter(t *testing.T) {
 		msg.WithCalleeServiceName("trpc.test.fail.Service")
 		msg.WithServerRPCName("/trpc.test.fail.Service/Method")
 
-		var _, err = flow.LoadRules([]*flow.Rule{
+		_, err := flow.LoadRules([]*flow.Rule{
 			{
 				Resource:               "trpc.test.fail.Service:/trpc.test.fail.Service/Method",
 				Threshold:              0.0,
@@ -80,11 +97,13 @@ func TestSentinelServerFilter(t *testing.T) {
 }
 
 func TestSentinelServerFilterWithBlockFallback(t *testing.T) {
+	t.Cleanup(func() { _ = flow.ClearRules() })
+
 	const fallbackMsg = "fallback"
 	bf := func(ctx context.Context, req interface{}, blockErr *base.BlockError) (interface{}, error) {
 		return fallbackMsg, nil
 	}
-	serverFilter := SentinelServerFilter(WithBlockFallback(bf))
+	serverFilter := SentinelServerFilter(WithServerBlockFallback(bf))
 
 	ctx, msg := codec.WithNewMessage(context.Background())
 	msg.WithCalleeServiceName("trpc.test.fallback.Service")
@@ -94,7 +113,7 @@ func TestSentinelServerFilterWithBlockFallback(t *testing.T) {
 		return "success", nil
 	}
 
-	var _, err = flow.LoadRules([]*flow.Rule{
+	_, err := flow.LoadRules([]*flow.Rule{
 		{
 			Resource:               "trpc.test.fallback.Service:/trpc.test.fallback.Service/Method",
 			Threshold:              0.0,
@@ -109,6 +128,8 @@ func TestSentinelServerFilterWithBlockFallback(t *testing.T) {
 }
 
 func TestSentinelServerFilterWithResourceExtract(t *testing.T) {
+	t.Cleanup(func() { _ = flow.ClearRules() })
+
 	serverFilter := SentinelServerFilter(
 		WithResourceExtract(func(ctx context.Context, req interface{}) string {
 			return "custom-resource"
@@ -120,7 +141,7 @@ func TestSentinelServerFilterWithResourceExtract(t *testing.T) {
 		return "success", nil
 	}
 
-	var _, err = flow.LoadRules([]*flow.Rule{
+	_, err := flow.LoadRules([]*flow.Rule{
 		{
 			Resource:               "custom-resource",
 			Threshold:              0.0,
@@ -132,6 +153,34 @@ func TestSentinelServerFilterWithResourceExtract(t *testing.T) {
 	rep, err := serverFilter(ctx, nil, handler)
 	assert.IsType(t, &base.BlockError{}, err)
 	assert.Nil(t, rep)
+}
+
+func TestSentinelServerFilterNilOptions(t *testing.T) {
+	t.Cleanup(func() { _ = flow.ClearRules() })
+
+	serverFilter := SentinelServerFilter(nil, WithResourceExtract(nil), WithServerBlockFallback(nil))
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return "ok", nil
+	}
+
+	rep, err := serverFilter(context.Background(), nil, handler)
+	assert.NoError(t, err)
+	assert.Equal(t, "ok", rep)
+}
+
+func TestDefaultServerResourceExtract(t *testing.T) {
+	t.Run("prefers server rpc name when both are set", func(t *testing.T) {
+		ctx, msg := codec.WithNewMessage(context.Background())
+		msg.WithCalleeServiceName("trpc.test.svc")
+		msg.WithServerRPCName("/trpc.test.svc/ServerMethod")
+		msg.WithClientRPCName("/trpc.test.svc/ClientMethod")
+
+		assert.Equal(t, "trpc.test.svc:/trpc.test.svc/ServerMethod", DefaultServerResourceExtract(ctx, nil))
+	})
+
+	t.Run("fallback to unknown when empty", func(t *testing.T) {
+		assert.Equal(t, "unknown", DefaultServerResourceExtract(context.Background(), nil))
+	})
 }
 
 func TestSentinelServerFilter_FilterRegistration(t *testing.T) {
