@@ -202,6 +202,7 @@ func (b *circuitBreakerBase) fromOpenToHalfOpen(ctx *base.EntryContext) bool {
 					for _, listener := range stateChangeListeners {
 						listener.OnTransformToOpen(HalfOpen, *b.rule, 1.0)
 					}
+					stateChangedCounter.Add(1, b.BoundRule().Resource, "HalfOpen", "Open")
 				}
 				return nil
 			})
