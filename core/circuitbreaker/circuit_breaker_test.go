@@ -21,6 +21,7 @@ import (
 
 	"github.com/alibaba/sentinel-golang/core/base"
 	sbase "github.com/alibaba/sentinel-golang/core/stat/base"
+	"github.com/alibaba/sentinel-golang/exporter/metric"
 	"github.com/alibaba/sentinel-golang/logging"
 	"github.com/alibaba/sentinel-golang/util"
 	"github.com/stretchr/testify/assert"
@@ -508,4 +509,47 @@ func TestFromHalfOpenToOpen(t *testing.T) {
 		assert.True(t, b.nextRetryTimestampMs > 0)
 		stateChangeListenerMock.MethodCalled("OnTransformToOpen", HalfOpen, mock.Anything, mock.Anything)
 	})
+}
+
+type transitionCounter struct {
+	metric.Counter
+	changes [][]string
+	total   float64
+}
+
+func (c *transitionCounter) Add(value float64, labels ...string) {
+	c.total += value
+	c.changes = append(c.changes, labels)
+}
+
+func TestBlockedProbeRollbackMetric(t *testing.T) {
+	original := stateChangedCounter
+	defer func() { stateChangedCounter = original }()
+
+	for _, blocked := range []bool{true, false} {
+		counter := &transitionCounter{Counter: original}
+		stateChangedCounter = counter
+
+		b := &circuitBreakerBase{rule: &Rule{Resource: "orders"}, state: newState()}
+		b.state.set(Open)
+		ctx := base.NewEmptyEntryContext()
+		entry := base.NewSentinelEntry(ctx, base.NewResourceWrapper("orders", base.ResTypeCommon, base.Inbound), nil)
+		ctx.SetEntry(entry)
+		assert.True(t, b.fromOpenToHalfOpen(ctx))
+		if blocked {
+			ctx.RuleCheckResult = base.NewTokenResultBlocked(base.BlockTypeFlow)
+		}
+		entry.Exit()
+
+		want := [][]string{{"orders", "Open", "HalfOpen"}}
+		if blocked {
+			want = append(want, []string{"orders", "HalfOpen", "Open"})
+			assert.Equal(t, Open, b.CurrentState())
+			assert.Equal(t, uint64(0), b.nextRetryTimestampMs)
+		} else {
+			assert.Equal(t, HalfOpen, b.CurrentState())
+		}
+		assert.Equal(t, want, counter.changes)
+		assert.Equal(t, float64(len(want)), counter.total)
+	}
 }
