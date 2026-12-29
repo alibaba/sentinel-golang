@@ -347,48 +347,39 @@ func (c *throttlingTrafficShapingController) PerformChecking(arg interface{}, ba
 		msg := fmt.Sprintf("hotspot throttling check blocked, threshold is <= 0, arg: %v", arg)
 		return base.NewTokenResultBlockedWithCause(base.BlockTypeHotSpotParamFlow, msg, c.BoundRule(), nil)
 	}
-	intervalCostTime := int64(math.Round(float64(batchCount * c.durationInSec * 1000 / tokenCount)))
+	// Keep sub-millisecond spacing when more than one token can pass per millisecond.
+	windowNs := float64(c.durationInSec) * float64(time.Second)
+	maxQueueingTimeNs := float64(c.maxQueueingTimeMs) * float64(time.Millisecond)
+	intervalNs := math.Ceil(float64(batchCount) * windowNs / float64(tokenCount))
 	for {
-		var (
-			expectedTime    int64
-			currentTimeInMs int64
-			lastPassTime    int64
-			lastPassTimePtr *int64
-		)
-
-		currentTimeInMs = int64(util.CurrentTimeMillis())
-		lastPassTimePtr = timeCounter.AddIfAbsent(arg, &currentTimeInMs)
+		now := int64(util.CurrentTimeNano())
+		initial := now
+		lastPassTimePtr := timeCounter.AddIfAbsent(arg, &initial)
+		lastPassTime := now
+		elapsedNs := windowNs
 		if lastPassTimePtr == nil {
-			// initialize pointer for first access
-			lastPassTimePtr = &currentTimeInMs
-		}
-		// load the last pass time
-		lastPassTime = atomic.LoadInt64(lastPassTimePtr)
-		// calculate expected pass time based on two scenarios:
-		// 1. first access or expired statistics window
-		// 2. normal within-window access
-		if lastPassTimePtr == &currentTimeInMs || lastPassTime < currentTimeInMs-(c.durationInSec*1000) {
-			// adjust the time of the previous window to one second ago, and at most TokenCount tokens can pass through
-			expectedTime = currentTimeInMs - (c.durationInSec * 1000) + intervalCostTime
+			lastPassTimePtr = &initial
 		} else {
-			// normal cumulative calculation
-			expectedTime = lastPassTime + intervalCostTime
+			lastPassTime = atomic.LoadInt64(lastPassTimePtr)
+			elapsedNs = math.Min(windowNs, float64(now-lastPassTime))
 		}
 
-		if expectedTime <= currentTimeInMs || expectedTime-currentTimeInMs < c.maxQueueingTimeMs {
-			if atomic.CompareAndSwapInt64(lastPassTimePtr, lastPassTime, currentTimeInMs) {
-				awaitTime := expectedTime - currentTimeInMs
-				if awaitTime > 0 {
-					atomic.StoreInt64(lastPassTimePtr, expectedTime)
-					return base.NewTokenResultShouldWait(time.Duration(awaitTime) * time.Millisecond)
-				}
-				return nil
-			} else {
-				runtime.Gosched()
-			}
-		} else {
-			msg := fmt.Sprintf("hotspot throttling check blocked, wait time exceedes max queueing time, arg: %v", arg)
+		// Compare the delay before adding it to the timestamp to avoid overflow.
+		waitNs := intervalNs - elapsedNs
+		if waitNs > 0 && (waitNs >= maxQueueingTimeNs || waitNs >= float64(math.MaxInt64-now)) {
+			msg := fmt.Sprintf("hotspot throttling check blocked, wait time exceeds max queueing time, arg: %v", arg)
 			return base.NewTokenResultBlockedWithCause(base.BlockTypeHotSpotParamFlow, msg, c.BoundRule(), nil)
 		}
+		var wait time.Duration
+		if waitNs > 0 {
+			wait = time.Duration(waitNs)
+		}
+		if atomic.CompareAndSwapInt64(lastPassTimePtr, lastPassTime, now+int64(wait)) {
+			if wait > 0 {
+				return base.NewTokenResultShouldWait(wait)
+			}
+			return nil
+		}
+		runtime.Gosched()
 	}
 }

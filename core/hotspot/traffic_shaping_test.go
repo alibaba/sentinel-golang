@@ -374,3 +374,37 @@ func Test_baseTrafficShapingController_ExtractArgs(t *testing.T) {
 		assert.Nil(t, ret)
 	})
 }
+
+func TestHotspotThrottlingQueueAtHighQPS(t *testing.T) {
+	originalClock := util.CurrentClock()
+	clock := util.NewMockClock()
+	util.SetClock(clock)
+	t.Cleanup(func() { util.SetClock(originalClock) })
+
+	controller := tcGenFuncMap[Throttling](&Rule{
+		Resource:          "high-qps",
+		MetricType:        QPS,
+		ControlBehavior:   Throttling,
+		Threshold:         1001,
+		DurationInSec:     1,
+		MaxQueueingTimeMs: 2,
+	}, nil)
+
+	const arg = "hot"
+	assert.Nil(t, controller.PerformChecking(arg, 1))
+	for _, want := range []time.Duration{999001 * time.Nanosecond, 1998002 * time.Nanosecond} {
+		result := controller.PerformChecking(arg, 1)
+		if assert.NotNil(t, result, "requests for the same parameter should be spaced out") {
+			assert.Equal(t, base.ResultStatusShouldWait, result.Status())
+			assert.Equal(t, want, result.NanosToWait())
+		}
+	}
+	result := controller.PerformChecking(arg, 1)
+	if assert.NotNil(t, result) {
+		assert.True(t, result.IsBlocked())
+	}
+	assert.Nil(t, controller.PerformChecking("other", 1))
+
+	clock.Sleep(3 * time.Millisecond)
+	assert.Nil(t, controller.PerformChecking(arg, 1))
+}
